@@ -1,0 +1,19 @@
+{
+  "name": "3D Chess",
+  "short_name": "3D Chess",
+  "description": "2-Player Floating 3D Chess (Offline & Online Room Code)",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020306",
+  "theme_color": "#020306",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
