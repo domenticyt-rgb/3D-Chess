@@ -25,13 +25,21 @@ jobs:
           node-version: "22"
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify pre-installed Android SDK & install build tools
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          echo "Using sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" "platform-tools" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
       - name: Prepare isolated Capacitor project (keeps Render server clean)
         shell: bash
@@ -40,6 +48,10 @@ jobs:
         run: |
           mkdir -p /tmp/chess-apk/www
           cp public/index.html /tmp/chess-apk/www/index.html
+          cp public/manifest.webmanifest /tmp/chess-apk/www/manifest.webmanifest 2>/dev/null || true
+          cp public/icon-192.png /tmp/chess-apk/www/icon-192.png 2>/dev/null || true
+          cp public/icon-512.png /tmp/chess-apk/www/icon-512.png 2>/dev/null || true
+          cp public/icon.svg /tmp/chess-apk/www/icon.svg 2>/dev/null || true
 
           # Inject live Render URL into CHESS_SERVER so Online Play works straight from the APK
           if [ -n "$SERVER_URL" ]; then
@@ -60,18 +72,17 @@ jobs:
           fi
 
           cd /tmp/chess-apk
-          npm init -y
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap init "3D Chess" "com.obsidian.chess3d" --web-dir www
           npx cap add android
-
-          # Allow cleartext/HTTPS mixed flexibility only if needed & set portrait/full immersion
           npx cap sync android
 
       - name: Build Debug APK
         shell: bash
         working-directory: /tmp/chess-apk/android
         run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
