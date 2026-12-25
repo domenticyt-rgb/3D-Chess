@@ -1,0 +1,83 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Your live Render URL (e.g. https://your-app.onrender.com)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare isolated Capacitor project (keeps Render server clean)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.event.inputs.server_url || vars.RENDER_URL || '' }}
+        run: |
+          mkdir -p /tmp/chess-apk/www
+          cp public/index.html /tmp/chess-apk/www/index.html
+
+          # Inject live Render URL into CHESS_SERVER so Online Play works straight from the APK
+          if [ -n "$SERVER_URL" ]; then
+            node -e '
+              const fs = require("fs");
+              const p = "/tmp/chess-apk/www/index.html";
+              let html = fs.readFileSync(p, "utf8");
+              const url = (process.env.SERVER_URL || "").trim().replace(/\/$/, "");
+              const target = "globalThis.CHESS_SERVER = globalThis.CHESS_SERVER || \x27\x27;";
+              if (!html.includes(target)) {
+                console.error("Could not find CHESS_SERVER line in index.html");
+                process.exit(1);
+              }
+              html = html.replace(target, "globalThis.CHESS_SERVER = " + JSON.stringify(url) + ";");
+              fs.writeFileSync(p, html);
+              console.log("Injected CHESS_SERVER =", url);
+            '
+          fi
+
+          cd /tmp/chess-apk
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npx cap init "3D Chess" "com.obsidian.chess3d" --web-dir www
+          npx cap add android
+
+          # Allow cleartext/HTTPS mixed flexibility only if needed & set portrait/full immersion
+          npx cap sync android
+
+      - name: Build Debug APK
+        shell: bash
+        working-directory: /tmp/chess-apk/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3D-Chess-APK
+          path: /tmp/chess-apk/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
