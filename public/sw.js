@@ -1,5 +1,5 @@
-const CACHE_NAME = 'obsidian-3d-chess-v1';
-const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'obsidian-3d-chess-v2';
+const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
