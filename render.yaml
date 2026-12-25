@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: 3d-chess-online
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_ORIGIN
+        value: "*"
+      - key: DATABASE_URL
+        sync: false
