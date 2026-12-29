@@ -10,16 +10,39 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="3D Chess">
+<meta name="mobile-web-app-capable" content="yes">
 <title>3D Chess</title>
 <style>
 *{margin:0;box-sizing:border-box}
 body,html,canvas{width:100%;height:100%;background:#020306;overflow:hidden;touch-action:none;display:block}
 input{position:fixed;left:1px;top:1px;width:1px;height:1px;opacity:0;font-size:16px;pointer-events:none}
+#installBar{position:fixed;top:max(14px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));z-index:20;display:flex;gap:8px;align-items:center}
+#installBar[hidden],#installModal[hidden]{display:none!important}
+.instBtn{appearance:none;border:1px solid #2b2f36;background:rgba(10,11,14,.88);color:#e9ecf1;border-radius:9px;padding:7px 11px;font:600 11px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.7px;text-transform:uppercase;cursor:pointer;backdrop-filter:blur(8px);display:inline-flex;align-items:center;gap:6px;transition:border-color .15s,background .15s}
+.instBtn:hover{border-color:#68707c;background:#1a1c22;color:#fff}
+.instBtn:active{transform:translateY(1px)}
+#installModal{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:20px}
+.instCard{width:min(340px,100%);background:#0d0e11;border:1px solid #2b2f36;border-radius:14px;padding:20px;color:#e9ecf1;font:14px/1.5 "Segoe UI",system-ui,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,.7)}
+.instCard h3{font-size:15px;font-weight:600;margin-bottom:8px;letter-spacing:.2px}
+.instCard p{font-size:13px;color:#a9b0ba;margin-bottom:14px}
+.instCard button{width:100%;border:1px solid #3c424c;background:#181a1f;color:#fff;border-radius:9px;padding:9px 12px;font:600 12px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.6px;text-transform:uppercase;cursor:pointer}
 </style>
 </head>
 <body>
 <canvas aria-label="3D Chess"></canvas>
 <input aria-label="Six-character room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" inputmode="text" enterkeyhint="go" tabindex="-1">
+<div id="installBar" hidden>
+ <button type="button" class="instBtn" id="instIOS" aria-label="Add to Home Screen on iPhone">iOS</button>
+ <button type="button" class="instBtn" id="instAndroid" aria-label="Install app on Android">Android</button>
+</div>
+<div id="installModal" hidden>
+ <div class="instCard">
+  <h3 id="instTitle">Add to Home Screen</h3>
+  <p id="instText"></p>
+  <button type="button" id="instClose">OK</button>
+ </div>
+</div>
 <script>/*!
  * Socket.IO v4.8.4
  * (c) 2014-2026 Guillermo Rauch
@@ -2313,6 +2336,16 @@ function toggleSoundEffects(){
 }
 applySoundEffects(readLocalSettings())
 loadDeviceSettings()
+// Lightweight online presence beacon so Admin Panel sees every active visitor (deduped by deviceId on server)
+function startPresenceBeacon(){
+ if(!onlineAvailable()||!globalThis.loadRoomClient)return
+ globalThis.loadRoomClient().then(()=>{
+  if(!globalThis.io)return
+  const ps=globalThis.io(SERVER_URL||undefined,{autoConnect:true,reconnection:true,reconnectionDelayMax:10000,auth:IDENTITY()})
+  ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect()})
+ }).catch(()=>{})
+}
+setTimeout(startPresenceBeacon,600)
 function tap({id,ui}){
  if(!ui){select(id);return}
  audio.play('button')
@@ -2433,6 +2466,7 @@ function loop(){
   const shadow=anim.flight&&!anim.landed?t:app.game.fen+':'+app.selected+':'+app.hot
   renderer.render(frame.world,frame.ui,camera,frame.root,shadow)
  }finally{modules.math.finishMatrices()}
+ {const ib=document.getElementById('installBar');if(ib&&!ib.dataset.done)ib.hidden=app.screen!=='start'}
 
 
 }
@@ -2446,5 +2480,32 @@ try{
 return {}})();
 })();</script>
 </body>
-<script>if('serviceWorker' in navigator && location.protocol.startsWith('http')){navigator.serviceWorker.register('/sw.js').catch(()=>{});}</script>
+<script>
+if('serviceWorker' in navigator && location.protocol.startsWith('http')){navigator.serviceWorker.register('/sw.js').catch(()=>{});}
+(()=>{
+ const bar=document.getElementById('installBar'),modal=document.getElementById('installModal');
+ const title=document.getElementById('instTitle'),text=document.getElementById('instText');
+ const close=document.getElementById('instClose'),iosBtn=document.getElementById('instIOS'),andBtn=document.getElementById('instAndroid');
+ if(!bar||!modal)return;
+ const standalone=matchMedia('(display-mode:standalone)').matches||navigator.standalone===true;
+ if(standalone){bar.dataset.done='1';bar.hidden=true;return;}
+ let deferredPrompt=null;
+ bar.hidden=false;
+ addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;});
+ addEventListener('appinstalled',()=>{deferredPrompt=null;bar.dataset.done='1';bar.hidden=true;modal.hidden=true;});
+ const show=(t,msg)=>{title.textContent=t;text.textContent=msg;modal.hidden=false;};
+ iosBtn.onclick=()=>show('Add to Home Screen (iPhone)','Tap the Share button (square with arrow) in Safari, then choose "Add to Home Screen".');
+ andBtn.onclick=async()=>{
+  if(deferredPrompt){
+   deferredPrompt.prompt();
+   try{await deferredPrompt.userChoice;}catch{}
+   deferredPrompt=null;
+   return;
+  }
+  show('Install App (Android)','Open your browser menu (three dots), then tap "Install app" or "Add to Home screen".');
+ };
+ close.onclick=()=>modal.hidden=true;
+ modal.onclick=e=>{if(e.target===modal)modal.hidden=true;};
+})();
+</script>
 </html>

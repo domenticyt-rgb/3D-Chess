@@ -355,8 +355,50 @@ const presence = new Map();
 const players = new Map();
 // kickedHashes: Map<code, Set<tokenHash>> (invalidated kicked seats)
 const kickedHashes = new Map();
+// emptyRoomTimers: Map<code, Timeout> (auto-cleanup ghost rooms once empty)
+const emptyRoomTimers = new Map();
 // Per-room async mutex
 const roomLocks = new Map();
+
+function cancelEmptyRoomTimer(code) {
+  const timer = emptyRoomTimers.get(code);
+  if (timer) {
+    clearTimeout(timer);
+    emptyRoomTimers.delete(code);
+  }
+}
+
+async function scheduleEmptyRoomCleanup(code) {
+  cancelEmptyRoomTimer(code);
+  const room = await db.getRoom(code).catch(() => null);
+  if (!room) return;
+  const moves = Array.isArray(room.game?.history) ? room.game.history.length : 0;
+  // 25s grace for empty 0-move/waiting/finished rooms; 2 min grace for in-progress games (allows mobile reconnects)
+  const delayMs = (!room.game?.result && moves > 0 && room.whiteHash && room.blackHash)
+    ? 120000
+    : 25000;
+
+  const timer = setTimeout(async () => {
+    emptyRoomTimers.delete(code);
+    const live = presence.get(code);
+    if (live && (live.w.size > 0 || live.b.size > 0)) return;
+    await withRoomLock(code, async () => {
+      const stillLive = presence.get(code);
+      if (stillLive && (stillLive.w.size > 0 || stillLive.b.size > 0)) return;
+      const cur = await db.getRoom(code).catch(() => null);
+      if (!cur) return;
+      const wasPublic = db.normalizeVisibility(cur.visibility) === 'PUBLIC';
+      await db.deleteRoom(code).catch(() => {});
+      kickedHashes.delete(code);
+      presence.delete(code);
+      io.to('watch:' + code).emit('admin:alert', { type: 'info', message: `Room ${code} expired (empty)` });
+      scheduleAdminOverview();
+      if (wasPublic) schedulePublicRoomsUpdate();
+    });
+  }, delayMs);
+  if (timer.unref) timer.unref();
+  emptyRoomTimers.set(code, timer);
+}
 
 function withRoomLock(code, fn) {
   const prev = roomLocks.get(code) || Promise.resolve();
@@ -410,6 +452,30 @@ function sanitizePlayerForAdmin(p, roomMap) {
   };
 }
 
+const STATUS_RANK = { Playing: 4, Waiting: 3, Finished: 2, Lobby: 1 };
+
+function deduplicatePlayers(list) {
+  const byDevice = new Map();
+  for (const p of list) {
+    const key = p.deviceId || p.sessionId;
+    const prev = byDevice.get(key);
+    if (!prev) {
+      byDevice.set(key, p);
+      continue;
+    }
+    const curRank = STATUS_RANK[p.status] || 0;
+    const prevRank = STATUS_RANK[prev.status] || 0;
+    if (curRank > prevRank || (curRank === prevRank && (p.lastActiveAt || 0) >= (prev.lastActiveAt || 0))) {
+      byDevice.set(key, {
+        ...p,
+        ping: p.ping != null ? p.ping : prev.ping,
+        location: (p.location?.city || p.location?.country) ? p.location : prev.location
+      });
+    }
+  }
+  return Array.from(byDevice.values());
+}
+
 function roomSeatPing(room, playerList) {
   let maxPing = null;
   for (const p of playerList) {
@@ -421,10 +487,18 @@ function roomSeatPing(room, playerList) {
 }
 
 async function buildAdminOverview() {
-  const [rooms, bans] = await Promise.all([db.listAllRooms(200), db.listBans()]);
+  const [rawRooms, bans] = await Promise.all([db.listAllRooms(200), db.listBans()]);
+  // Hide ghost rooms with zero live sockets that are already pending cleanup
+  const rooms = rawRooms.filter((r) => {
+    const entry = presence.get(r.code);
+    const hasLive = Boolean(entry && (entry.w.size > 0 || entry.b.size > 0));
+    if (hasLive) return true;
+    return !emptyRoomTimers.has(r.code);
+  });
   const roomMap = new Map(rooms.map((r) => [r.code, r]));
-  const playerList = Array.from(players.values()).map((p) => sanitizePlayerForAdmin(p, roomMap));
-  const sessionMap = new Map(playerList.map((p) => [p.sessionId, p]));
+  const rawPlayerList = Array.from(players.values()).map((p) => sanitizePlayerForAdmin(p, roomMap));
+  const playerList = deduplicatePlayers(rawPlayerList);
+  const sessionMap = new Map(rawPlayerList.map((p) => [p.sessionId, p]));
 
   const roomRows = rooms.map((r) => {
     const wInfo = r.whiteSessionId ? sessionMap.get(r.whiteSessionId) : null;
@@ -501,7 +575,11 @@ function schedulePublicRoomsUpdate() {
     roomsUpdateTimer = null;
     try {
       const pub = await db.listPublicRooms(100);
-      io.to('players').emit('rooms:update', { rooms: pub.map(publicRoomSummary) });
+      const livePub = pub.filter((r) => {
+        const entry = presence.get(r.code);
+        return Boolean(entry && (entry.w.size > 0 || entry.b.size > 0)) && !emptyRoomTimers.has(r.code);
+      });
+      io.to('players').emit('rooms:update', { rooms: livePub.map(publicRoomSummary) });
     } catch (err) {
       console.error('[rooms:update broadcast error]', err.message);
     }
@@ -535,6 +613,7 @@ function attachSocket(socket, code, seat) {
   if (socket.data.code && (socket.data.code !== code || socket.data.seat !== seat)) {
     detachSocket(socket);
   }
+  cancelEmptyRoomTimer(code);
   socket.data.code = code;
   socket.data.seat = seat;
   socket.join(code);
@@ -556,8 +635,12 @@ function detachSocket(socket) {
     const entry = presence.get(code);
     if (entry) {
       entry[seat].delete(socket.id);
-      if (!entry.w.size && !entry.b.size) presence.delete(code);
-      else broadcastPresence(code);
+      if (!entry.w.size && !entry.b.size) {
+        presence.delete(code);
+        scheduleEmptyRoomCleanup(code);
+      } else {
+        broadcastPresence(code);
+      }
     }
   }
   socket.data.code = null;
@@ -712,6 +795,7 @@ async function performCloseRoom({ code, reason }) {
     }
 
     await db.deleteRoom(cleanCode);
+    cancelEmptyRoomTimer(cleanCode);
     kickedHashes.delete(cleanCode);
     io.to('watch:' + cleanCode).emit('admin:alert', { type: 'info', message: `Room ${cleanCode} closed` });
     scheduleAdminOverview();
@@ -977,7 +1061,11 @@ io.on('connection', (socket) => {
 
       if (type === 'listRooms') {
         const pub = await db.listPublicRooms(100);
-        return reply({ rooms: pub.map(publicRoomSummary) });
+        const livePub = pub.filter((r) => {
+          const entry = presence.get(r.code);
+          return Boolean(entry && (entry.w.size > 0 || entry.b.size > 0)) && !emptyRoomTimers.has(r.code);
+        });
+        return reply({ rooms: livePub.map(publicRoomSummary) });
       }
 
       if (type === 'create') {
@@ -985,6 +1073,20 @@ io.on('connection', (socket) => {
         if (typeof token !== 'string' || !TOKEN_RE.test(token)) {
           return reply({ error: 'Invalid session' });
         }
+        // Clean up any prior empty waiting room created by this same device so 1 player never spawns duplicate public rooms
+        if (rec.deviceId) {
+          const existingRooms = await db.listAllRooms(200);
+          for (const old of existingRooms) {
+            if (old.whiteDeviceId === rec.deviceId && !old.blackHash && (!old.game?.history || old.game.history.length === 0)) {
+              await db.deleteRoom(old.code).catch(() => {});
+              cancelEmptyRoomTimer(old.code);
+              kickedHashes.delete(old.code);
+              presence.delete(old.code);
+            }
+          }
+        }
+        if (socket.data.code) detachSocket(socket);
+
         const roomName = db.normalizeRoomName(payload.roomName);
         const visibility = db.normalizeVisibility(payload.visibility);
         let room = null;
@@ -1171,10 +1273,23 @@ let cleanupTimer = null;
 
 async function startServer() {
   await db.initDb();
-  cleanupTimer = setInterval(() => {
+  cleanupTimer = setInterval(async () => {
     db.cleanupExpiredRooms().catch((e) => console.error('[DB cleanup error]', e));
     db.pruneExpiredBans().catch((e) => console.error('[DB ban prune error]', e));
-  }, 60 * 60 * 1000);
+    // Also sweep any orphaned DB rooms that have zero live sockets (e.g. after server restart)
+    try {
+      const all = await db.listAllRooms(200);
+      const staleCutoff = Date.now() - 10 * 60 * 1000;
+      for (const r of all) {
+        const entry = presence.get(r.code);
+        const hasLive = Boolean(entry && (entry.w.size > 0 || entry.b.size > 0));
+        if (!hasLive && !emptyRoomTimers.has(r.code) && r.updatedAt < staleCutoff) {
+          await db.deleteRoom(r.code).catch(() => {});
+        }
+      }
+      scheduleAdminOverview();
+    } catch {}
+  }, 60 * 1000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[3D Chess] Live server listening on http://localhost:${PORT}`);
