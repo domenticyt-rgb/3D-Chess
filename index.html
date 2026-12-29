@@ -1948,9 +1948,9 @@ class Directory{
   }
   const mode=await transport()
   if(!live())return
-  if(!checkOnly)this.timer=setInterval(poll,6000)
+  if(!checkOnly)this.timer=setInterval(poll,2000)
   if(mode==='http'){poll();return}
-  const s=this.socket=io(SERVER_URL||undefined,{forceNew:true,autoConnect:false,auth:IDENTITY()})
+  const s=this.socket=io(SERVER_URL||undefined,{transports:['websocket','polling'],forceNew:true,autoConnect:false,auth:IDENTITY()})
   listen(s,this.fail)
   s.on('rooms:update',d=>{if(!checkOnly)update(d)})
   s.on('connect',poll)
@@ -1962,7 +1962,7 @@ class Directory{
    else poll()
   })
   s.connect()
-  setTimeout(()=>{if(live()&&!s.connected)poll()},4500)
+  setTimeout(()=>{if(live()&&!s.connected)poll()},1500)
  }
 }
 class Network{

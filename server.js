@@ -650,7 +650,11 @@ function scheduleAdminOverview() {
 }
 
 let roomsUpdateTimer = null;
-function schedulePublicRoomsUpdate() {
+function schedulePublicRoomsUpdate(immediate=false) {
+  if (immediate && roomsUpdateTimer) {
+    clearTimeout(roomsUpdateTimer);
+    roomsUpdateTimer = null;
+  }
   if (roomsUpdateTimer) return;
   roomsUpdateTimer = setTimeout(async () => {
     roomsUpdateTimer = null;
@@ -664,7 +668,7 @@ function schedulePublicRoomsUpdate() {
     } catch (err) {
       console.error('[rooms:update broadcast error]', err.message);
     }
-  }, 200);
+  }, immediate ? 0 : 40);
 }
 
 function broadcastPresence(code) {
@@ -1239,7 +1243,7 @@ io.on('connection', (socket) => {
         }
         if (!room) return reply({ error: 'Try again later' });
         attachSocket(socket, room.code, 'w');
-        if (visibility === 'PUBLIC') schedulePublicRoomsUpdate();
+        if (visibility === 'PUBLIC') schedulePublicRoomsUpdate(true);
         return reply({ state: viewFor(room, 'w'), peer: false });
       }
 
