@@ -277,7 +277,7 @@ form p{margin:14px 0;overflow-wrap:anywhere;font-size:13px}
   <button id="closeRoom" class="danger">Close room</button></aside>
  </section>
  <section class="registry">
-  <nav id="tabs"><button data-tab="rooms">Rooms</button><button data-tab="players">Players</button><button data-tab="bans">Blocked devices</button></nav>
+  <nav id="tabs"><button data-tab="rooms">Rooms</button><button data-tab="offline">Offline games</button><button data-tab="players">Players</button><button data-tab="bans">Blocked devices</button></nav>
   <div id="tools">
    <div id="filters"></div>
    <label id="searchBox"><input type="search" id="search" aria-label="Search" placeholder="Search rooms"></label>
@@ -1701,6 +1701,7 @@ const short=id=>String(id||'—').length>13?String(id).slice(0,7)+'…'+String(i
 const pid=p=>p?.sessionId||p?.playerId||p?.id
 const player=id=>data.players.find(p=>pid(p)===id)
 const nameOf=r=>clean(r?.name||r?.roomName||'Chess Room')
+const isOffline=r=>r?.offline===true||nameOf(r)==='Offline Match'
 const vis=r=>r?.visibility==='PUBLIC'?'PUBLIC':'PRIVATE'
 const codeOf=p=>p.code||p.roomCode||p.room?.code
 const room=code=>data.rooms.find(r=>r.code===code)
@@ -1752,23 +1753,30 @@ function metrics(){
 function filters(){
  for(const b of $('tabs').children)b.classList.toggle('active',b.dataset.tab===tab)
  visible('manual',tab==='bans')
- $('search').placeholder=tab==='players'?'Search ID, room or city':tab==='bans'?'Search blocked devices':'Search rooms'
+ $('search').placeholder=tab==='players'?'Search ID, room or city':tab==='bans'?'Search blocked devices':tab==='offline'?'Search offline games':'Search rooms'
  const select=(name,options,value)=>'<select aria-label="'+name+'" data-filter="'+name+'">'+options.map((s,i)=>'<option value="'+(i?s:'')+'" '+(s===value?'selected':'')+'>'+s+'</option>').join('')+'</select>'
  put($('filters'),tab==='rooms'?['all','public','private','playing','waiting','finished'].map(f=>btn('filter',caps(f),f,f===roomFilter?'active':'')).join(''):
+  tab==='offline'?'':
   tab==='players'?select('Platform',['All platforms','Mobile','PC'],platform)+select('Status',['All statuses','Playing','Waiting','Lobby','Finished'],status):'')
 }
 function table(){
  const q=$('search').value.toLowerCase().trim()
  const matches=(...a)=>!q||a.join(' ').toLowerCase().includes(q)
- const titles={rooms:['Room','Access','White','Black','Status','Moves','Activity','Spectator'],players:['Session','Platform','Room / Seat','Ping','Approx. location','Connected / Idle','Actions'],bans:['Device / Session','Network / Region','Reason','Banned at','Expires','Banned by','Actions']}[tab]
+ const titles={rooms:['Room','Access','White','Black','Status','Moves','Activity','Spectator'],offline:['Game','Device / Player','Platform','Location','Status','Moves','Activity','Spectator'],players:['Session','Platform','Room / Seat','Ping','Approx. location','Connected / Idle','Actions'],bans:['Device / Session','Network / Region','Reason','Banned at','Expires','Banned by','Actions']}[tab]
  const rows=[]
  function row(cells,code){
   rows.push('<tr'+(code?' data-watch="'+html(code)+'" class="'+(active===code?'selected':'')+'"':'')+'>'+cells.map((v,i)=>'<td data-label="'+titles[i]+'">'+v+'</td>').join('')+'</tr>')
  }
  if(tab==='rooms')for(const r of data.rooms){
-  if(!['all',vis(r).toLowerCase(),state(r)].includes(roomFilter)||!matches(nameOf(r),r.code))continue
+  if(isOffline(r)||!['all',vis(r).toLowerCase(),state(r)].includes(roomFilter)||!matches(nameOf(r),r.code))continue
   const seat=s=>{const p=seatPlayer(r,s);return p?idTag(pid(p))+'<small>'+html(loc(p))+'</small>':'<span class="dim">Open</span>'}
   row([sub(nameOf(r),r.code),chip(vis(r)),seat('w'),seat('b'),'<span class="'+(state(r)==='playing'?'dot':'')+'">'+html(labelState(r))+'</span>',html(count(r)),sub(age(r.updatedAt),ping(r)),btn('watch',icon('eye')+' Watch 3D',r.code)],r.code)
+ }
+ if(tab==='offline')for(const r of data.rooms){
+  if(!isOffline(r))continue
+  const p=seatPlayer(r,'w')
+  if(!matches(nameOf(r),r.code,pid(p),loc(p)))continue
+  row([sub('Offline Match',r.code),p?idTag(pid(p)):'—',p?sub(info(p).platform||'—',deviceLine(p)):'—',p?html(loc(p)):'—','<span class="'+(state(r)==='playing'?'dot':'')+'">'+html(labelState(r))+'</span>',html(count(r)),sub(age(r.updatedAt),ping(r)),btn('watch',icon('eye')+' Watch 3D',r.code)],r.code)
  }
  if(tab==='players')for(const p of data.players){
   const c=codeOf(p),r=room(c),id=pid(p),s=playerState(p)

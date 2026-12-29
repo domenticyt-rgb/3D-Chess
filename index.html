@@ -2133,9 +2133,11 @@ function start(game=initial()){
  clear();anim.reset();app.game=game;app.screen='game';app.finish=null;app.until=0
  camera.mode=0;camera.face(app.online?net.room.seat:'w',now(),.72)
  if(game.result)outcome(game,now()-.8)
+ if(!app.online)mirrorOffline()
 }
 function menu(screen='start'){
  audio.session(false)
+ if(!app.online)window.__presenceSocket?.emit('offline:end')
  attempt++;app.directory.close();net.stop();input.blur();clear();anim.reset();app.screen=screen;app.online=false;app.finish=null;app.game=initial();app.until=0
  camera.target=[0,.26,0]
  try{if(location.protocol!=='file:')history.replaceState(null,'',location.pathname)}catch{}
@@ -2151,8 +2153,7 @@ function transition(next,animated){
  if(animated)anim.begin(next,t,audio)
  const end=t+(animated?anim.flight.duration:0)
  if(next.result)outcome(next,end)
-
-
+ if(!app.online)mirrorOffline()
 }
 function receive(r,prev){
  if(!r.ready){
@@ -2337,12 +2338,19 @@ function toggleSoundEffects(){
 applySoundEffects(readLocalSettings())
 loadDeviceSettings()
 // Lightweight online presence beacon so Admin Panel sees every active visitor (deduped by deviceId on server)
+function mirrorOffline(){
+ const ps=window.__presenceSocket
+ if(ps?.connected&&!app.online&&app.screen==='game'&&app.game?.board?.length===64){
+  ps.emit('offline:sync',{game:app.game})
+ }
+}
 function startPresenceBeacon(){
  if(!onlineAvailable()||!globalThis.loadRoomClient)return
  globalThis.loadRoomClient().then(()=>{
   if(!globalThis.io)return
   const ps=window.__presenceSocket=globalThis.io(SERVER_URL||undefined,{transports:['websocket','polling'],autoConnect:true,reconnection:true,reconnectionDelay:1000,reconnectionDelayMax:5000,auth:IDENTITY()})
-  ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect()})
+  ps.on('connect',()=>{if(!app.online&&app.screen==='game')mirrorOffline()})
+  ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect();if(app.online||app.screen==='rooms'||app.screen==='create'||app.screen==='join'||app.screen==='wait'){menu('lobby');notice('Online play blocked',4)}})
  }).catch(()=>{})
 }
 setTimeout(startPresenceBeacon,0)

@@ -363,8 +363,39 @@ const players = new Map();
 const kickedHashes = new Map();
 // emptyRoomTimers: Map<code, Timeout> (auto-cleanup ghost rooms once empty)
 const emptyRoomTimers = new Map();
+// offlineMatches: Map<socketId, offlineRoomRecord> (live read-only mirror for online visitors playing PLAY OFFLINE)
+const offlineMatches = new Map();
 // Per-room async mutex
 const roomLocks = new Map();
+
+function makeOfflineCode(seed) {
+  const digest = crypto.createHash('sha256').update(String(seed)).digest();
+  let out = 'F';
+  for (let i = 0; i < 5; i++) out += CODE_CHARS[digest[i] % CODE_CHARS.length];
+  return out;
+}
+
+function findOfflineByCode(code) {
+  for (const r of offlineMatches.values()) {
+    if (r.code === code) return r;
+  }
+  return null;
+}
+
+function buildOfflineAdminRoomState(r) {
+  return {
+    code: r.code,
+    name: r.name,
+    visibility: 'PRIVATE',
+    rev: r.rev,
+    round: 1,
+    ready: true,
+    seats: { w: r.seatInfo, b: r.seatInfo },
+    game: r.game,
+    history: Array.isArray(r.game?.history) ? r.game.history : [],
+    updatedAt: r.updatedAt
+  };
+}
 
 function cancelEmptyRoomTimer(code) {
   const entry = emptyRoomTimers.get(code);
@@ -557,10 +588,40 @@ async function buildAdminOverview() {
   const activeMatches = roomRows.filter((r) => r.status === 'playing').length;
   const waitingRooms = roomRows.filter((r) => r.status === 'waiting').length;
 
+  // Include live PLAY OFFLINE matches (from devices with internet) as PRIVATE read-only spectator rows
+  for (const off of offlineMatches.values()) {
+    const pLive = players.get(off.socketId);
+    if (!pLive) continue;
+    const seatObj = {
+      sessionId: pLive.sessionId,
+      deviceId: pLive.deviceId || pLive.sessionId,
+      clientInfo: pLive.clientInfo,
+      location: pLive.location || { city: '', country: '' }
+    };
+    off.seatInfo = seatObj;
+    const offStatus = off.game?.result ? 'finished' : 'playing';
+    roomRows.push({
+      code: off.code,
+      name: off.name,
+      visibility: 'PRIVATE',
+      seats: { w: seatObj, b: seatObj },
+      ready: true,
+      rev: off.rev,
+      round: 1,
+      status: offStatus,
+      turn: off.game?.turn || 'w',
+      check: Boolean(off.game?.check),
+      result: off.game?.result || null,
+      moves: Array.isArray(off.game?.history) ? off.game.history.length : 0,
+      updatedAt: off.updatedAt,
+      ping: Number.isFinite(pLive.ping) ? pLive.ping : null
+    });
+  }
+
   return {
     stats: {
       onlinePlayers: playerList.length,
-      activeMatches,
+      activeMatches: roomRows.filter((r) => r.status === 'playing').length,
       waitingRooms,
       blockedDevices: bans.length
     },
@@ -795,6 +856,14 @@ async function performCloseRoom({ code, reason }) {
   if (!CODE_RE.test(cleanCode)) return { error: 'Invalid room code' };
   const safeReason = sanitizeText(reason, 150) || 'Room closed by admin';
 
+  const off = findOfflineByCode(cleanCode);
+  if (off) {
+    offlineMatches.delete(off.socketId);
+    io.to('watch:' + cleanCode).emit('admin:alert', { type: 'info', message: `Offline match ${cleanCode} removed` });
+    scheduleAdminOverview();
+    return { ok: true };
+  }
+
   return await withRoomLock(cleanCode, async () => {
     const room = await db.getRoom(cleanCode);
     if (!room) return { error: 'Room already closed' };
@@ -838,6 +907,8 @@ app.get('/api/admin/room/:code', requireAdmin, async (req, res) => {
   try {
     const code = String(req.params.code || '').toUpperCase().trim();
     if (!CODE_RE.test(code)) return res.status(400).json({ error: 'Invalid room code' });
+    const off = findOfflineByCode(code);
+    if (off) return res.json(buildOfflineAdminRoomState(off));
     const room = await db.getRoom(code);
     if (!room) return res.status(404).json({ error: 'Room not found' });
     res.json(buildAdminRoomState(room));
@@ -931,6 +1002,11 @@ function registerAdminHandlers(socket) {
     try {
       const code = String(payload?.code || '').toUpperCase().trim();
       if (!CODE_RE.test(code)) return reply({ error: 'Invalid room code' });
+      const off = findOfflineByCode(code);
+      if (off) {
+        socket.join('watch:' + code);
+        return reply({ data: buildOfflineAdminRoomState(off) });
+      }
       const room = await db.getRoom(code);
       if (!room) return reply({ error: 'Room not found' });
       socket.join('watch:' + code);
@@ -1061,6 +1137,46 @@ io.on('connection', (socket) => {
   socket.on('latency', (cb) => {
     rec.lastActiveAt = Date.now();
     if (typeof cb === 'function') cb();
+  });
+
+  // Live read-only mirror for PLAY OFFLINE matches (only when player device has internet)
+  socket.on('offline:sync', (payload) => {
+    try {
+      const game = payload?.game;
+      if (!game || !Array.isArray(game.board) || game.board.length !== 64) return;
+      rec.lastActiveAt = Date.now();
+      const prev = offlineMatches.get(socket.id);
+      const code = prev?.code || makeOfflineCode(rec.deviceId || rec.sessionId);
+      const seatInfo = {
+        sessionId: rec.sessionId,
+        deviceId: rec.deviceId || rec.sessionId,
+        clientInfo: rec.clientInfo,
+        location: rec.location || { city: '', country: '' }
+      };
+      const next = {
+        socketId: socket.id,
+        code,
+        name: 'Offline Match',
+        rev: (prev?.rev || 0) + 1,
+        game,
+        seatInfo,
+        updatedAt: Date.now()
+      };
+      offlineMatches.set(socket.id, next);
+      const watchRoom = io.sockets.adapter.rooms.get('watch:' + code);
+      if (watchRoom && watchRoom.size > 0) {
+        io.to('watch:' + code).emit('admin:roomState', buildOfflineAdminRoomState(next));
+      }
+      scheduleAdminOverview();
+    } catch {}
+  });
+
+  socket.on('offline:end', () => {
+    const prev = offlineMatches.get(socket.id);
+    if (!prev) return;
+    offlineMatches.delete(socket.id);
+    io.to('watch:' + prev.code).emit('admin:alert', { type: 'info', message: `Offline match ${prev.code} ended` });
+    scheduleAdminOverview();
   });
 
   socket.on('request', async (payload, ack) => {
@@ -1283,6 +1399,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    const prevOff = offlineMatches.get(socket.id);
+    if (prevOff) offlineMatches.delete(socket.id);
     detachSocket(socket);
     players.delete(socket.id);
     scheduleAdminOverview();
