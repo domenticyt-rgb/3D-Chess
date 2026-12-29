@@ -326,7 +326,13 @@ app.get('/api/settings/:deviceId', noStore, async (req, res) => {
 // Serve frontend game (strictly separate from standalone admin.html)
 const publicDir = path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
-  app.use(express.static(publicDir));
+  app.use(express.static(publicDir, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    }
+  }));
 }
 app.get('/', (_req, res) => {
   const pubIndex = path.join(publicDir, 'index.html');

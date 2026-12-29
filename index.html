@@ -2345,7 +2345,7 @@ function startPresenceBeacon(){
   ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect()})
  }).catch(()=>{})
 }
-setTimeout(startPresenceBeacon,600)
+setTimeout(startPresenceBeacon,0)
 function tap({id,ui}){
  if(!ui){select(id);return}
  audio.play('button')

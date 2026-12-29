@@ -1,4 +1,4 @@
-const CACHE_NAME = 'obsidian-3d-chess-v2';
+const CACHE_NAME = 'obsidian-3d-chess-v3';
 const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -23,6 +23,26 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Never cache live API or Socket.IO requests
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io/')) return;
+
+  const isHtml = req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html');
+
+  // NETWORK-FIRST for HTML so updates (buttons, presence, fixes) show immediately on first load
+  if (isHtml) {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' })
+        .then((res) => {
+          if (res && res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((c) => c || caches.match('/index.html')))
+    );
+    return;
+  }
+
+  // Cache-first for static icons/sounds/manifest
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req)
