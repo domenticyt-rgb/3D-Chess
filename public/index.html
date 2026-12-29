@@ -2096,7 +2096,7 @@ class Network{
   })
  }
 }
-return {Network,Directory,transport,safeName,moderation,messageOf,CODE_RE}})();
+return {Network,Directory,transport,safeName,moderation,messageOf,CODE_RE,IDENTITY}})();
 modules.main=(()=>{
 const {initial,play,legal,side,notation,claimDraw,other}=modules.chessEngine
 const {SERVER_URL,onlineAvailable,codeFromURL}=modules.config
@@ -2104,7 +2104,7 @@ const {generate}=modules.sculpt
 const {Camera}=modules.camera
 const {Animation}=modules.animation
 const {AudioEngine}=modules.audio
-const {Network,Directory,transport,safeName,moderation,messageOf,CODE_RE}=modules.network
+const {Network,Directory,transport,safeName,moderation,messageOf,CODE_RE,IDENTITY}=modules.network
 const {inputs}=modules.input
 const {profile}=modules.profile
 const {board,hit}=modules.board
@@ -2341,7 +2341,7 @@ function startPresenceBeacon(){
  if(!onlineAvailable()||!globalThis.loadRoomClient)return
  globalThis.loadRoomClient().then(()=>{
   if(!globalThis.io)return
-  const ps=globalThis.io(SERVER_URL||undefined,{autoConnect:true,reconnection:true,reconnectionDelayMax:10000,auth:IDENTITY()})
+  const ps=window.__presenceSocket=globalThis.io(SERVER_URL||undefined,{autoConnect:true,reconnection:true,reconnectionDelayMax:10000,auth:IDENTITY()})
   ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect()})
  }).catch(()=>{})
 }
