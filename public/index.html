@@ -2341,7 +2341,7 @@ function startPresenceBeacon(){
  if(!onlineAvailable()||!globalThis.loadRoomClient)return
  globalThis.loadRoomClient().then(()=>{
   if(!globalThis.io)return
-  const ps=window.__presenceSocket=globalThis.io(SERVER_URL||undefined,{autoConnect:true,reconnection:true,reconnectionDelayMax:10000,auth:IDENTITY()})
+  const ps=window.__presenceSocket=globalThis.io(SERVER_URL||undefined,{transports:['websocket','polling'],autoConnect:true,reconnection:true,reconnectionDelay:1000,reconnectionDelayMax:5000,auth:IDENTITY()})
   ps.on('admin:banned',()=>{app.blocked=true;ps.disconnect()})
  }).catch(()=>{})
 }

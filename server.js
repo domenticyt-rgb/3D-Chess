@@ -349,8 +349,8 @@ const io = new Server(server, {
     methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   },
-  pingInterval: 10000,
-  pingTimeout: 20000,
+  pingInterval: 25000,
+  pingTimeout: 60000,
   maxHttpBufferSize: 1e5
 });
 
@@ -367,9 +367,10 @@ const emptyRoomTimers = new Map();
 const roomLocks = new Map();
 
 function cancelEmptyRoomTimer(code) {
-  const timer = emptyRoomTimers.get(code);
-  if (timer) {
-    clearTimeout(timer);
+  const entry = emptyRoomTimers.get(code);
+  if (entry) {
+    clearTimeout(entry.timer || entry);
+    if (entry.hideTimer) clearTimeout(entry.hideTimer);
     emptyRoomTimers.delete(code);
   }
 }
@@ -383,6 +384,16 @@ async function scheduleEmptyRoomCleanup(code) {
   const delayMs = (!room.game?.result && moves > 0 && room.whiteHash && room.blackHash)
     ? 120000
     : 25000;
+
+  const since = Date.now();
+  const hideTimer = setTimeout(() => {
+    const info = emptyRoomTimers.get(code);
+    if (info && info.since === since) {
+      scheduleAdminOverview();
+      schedulePublicRoomsUpdate();
+    }
+  }, 10500);
+  if (hideTimer.unref) hideTimer.unref();
 
   const timer = setTimeout(async () => {
     emptyRoomTimers.delete(code);
@@ -403,7 +414,7 @@ async function scheduleEmptyRoomCleanup(code) {
     });
   }, delayMs);
   if (timer.unref) timer.unref();
-  emptyRoomTimers.set(code, timer);
+  emptyRoomTimers.set(code, { timer, hideTimer, since });
 }
 
 function withRoomLock(code, fn) {
@@ -494,12 +505,15 @@ function roomSeatPing(room, playerList) {
 
 async function buildAdminOverview() {
   const [rawRooms, bans] = await Promise.all([db.listAllRooms(200), db.listBans()]);
-  // Hide ghost rooms with zero live sockets that are already pending cleanup
+  const now = Date.now();
+  // Keep rooms with live sockets OR briefly disconnected (<10s grace) so network blips don't flicker 1→0→1
   const rooms = rawRooms.filter((r) => {
     const entry = presence.get(r.code);
     const hasLive = Boolean(entry && (entry.w.size > 0 || entry.b.size > 0));
     if (hasLive) return true;
-    return !emptyRoomTimers.has(r.code);
+    const info = emptyRoomTimers.get(r.code);
+    if (!info) return false;
+    return (now - info.since) < 10000;
   });
   const roomMap = new Map(rooms.map((r) => [r.code, r]));
   const rawPlayerList = Array.from(players.values()).map((p) => sanitizePlayerForAdmin(p, roomMap));
