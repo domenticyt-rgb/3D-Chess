@@ -1,7 +1,8 @@
 {
-  "name": "3D Chess",
-  "short_name": "3D Chess",
-  "description": "2-Player Floating 3D Chess (Offline & Online Room Code)",
+  "name": "MiowChess — 3D Chess Online",
+  "short_name": "MiowChess",
+  "description": "Play free live 2-player 3D Chess online with friends or offline on the same device. Realistic sculpted pieces, public & private rooms, PC & mobile.",
+  "categories": ["games", "board", "entertainment"],
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
